@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>CMS Stock Status Report Generator</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--tx:#1b1f24;--mu:#5b6573;--bd:#d6dbe2;--ac:#1f5fbf;--acx:#fff;--ok:#12703a;--er:#b3261e;
+box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#15181c;--card:#1f242a;--tx:#e8ebef;--mu:#9aa4b2;--bd:#343b44;--ac:#5b9bff;--acx:#0b1220;--ok:#5fd08a;--er:#ff8a80;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#15181c;--card:#1f242a;--tx:#e8ebef;--mu:#9aa4b2;--bd:#343b44;--ac:#5b9bff;--acx:#0b1220;--ok:#5fd08a;--er:#ff8a80;color-scheme:dark}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.5 Arial,Helvetica,sans-serif}
+main{max-width:760px;margin:0 auto;padding:20px 16px 40px}
+h1{font-size:21px;margin:0 0 4px}p.sub{margin:0 0 18px;color:var(--mu)}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:18px;margin-bottom:16px}
+#drop{border:2px dashed var(--bd);border-radius:10px;padding:34px 16px;text-align:center;cursor:pointer;color:var(--mu)}
+#drop.on,#drop:hover{border-color:var(--ac);color:var(--tx)}
+button{font:inherit;background:var(--ac);color:var(--acx);border:0;border-radius:8px;padding:10px 16px;cursor:pointer}
+button:disabled{opacity:.45;cursor:not-allowed}
+.row{display:flex;gap:10px;flex-wrap:wrap}
+#msg{margin-top:12px;color:var(--mu)}#msg.er{color:var(--er)}#msg.ok{color:var(--ok)}
+.wrap{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:13px}
+th,td{border:1px solid var(--bd);padding:5px 8px;text-align:right}th{text-align:center}td:first-child,td:nth-child(2){text-align:left}
+.note{font-size:13px;color:var(--mu);margin-top:8px}.hide{display:none}
+</style>
+</head>
+<body>
+<main>
+<h1>CMS Stock Status Report Generator</h1>
+<p class="sub">Upload the Raw Data Excel file. The Final and Abstract sheets are built automatically.</p>
+<div class="card">
+  <div id="drop">Click or drop the Raw Data .xlsx file here</div>
+  <input type="file" id="file" accept=".xlsx,.xlsm,.xls" class="hide">
+  <div id="msg"></div>
+</div>
+<div class="card hide" id="out">
+  <div class="row">
+    <button id="bx" disabled>Download Excel workbook</button>
+    <button id="bp" disabled>Download Abstract PDF</button>
+  </div>
+  <div class="note" id="dnote"></div>
+  <div class="wrap" style="margin-top:14px"><table id="sum"></table></div>
+  <div class="note" id="warn"></div>
+</div>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.31/jspdf.plugin.autotable.min.js"></script>
+<script>
+// Predefined CMS order (from the sample file, alphabetical, starting with Adilabad)
+const ORDER=["CMS Adilabad","CMS Bhadradri Kothagudem","CMS Hanumakonda (previously called CMS Warangal)","CMS Hyderabad","CMS Jagtial","CMS Jangaon","CMS Jayashankar Bhupalpally","CMS Jogulamba Gadwal","CMS Kamareddy","CMS Karimnagar","CMS Khammam","CMS Kumuram Bheem Asifabad","CMS Lb Nagar","CMS Mahabubabad","CMS Mahabubnagar","CMS Mancherial","CMS Medak (New)","CMS Medchal Malkajgiri","CMS Mulugu","CMS Nagarkurnool","CMS Nalgonda","CMS Narayanpet","CMS Nirmal","CMS Nizamabad","CMS Peddapalli","CMS Rajanna Sircilla","CMS Ranga Reddy","CMS Sangareddy (previously called CMS Medak)","CMS SIDDIPET","CMS Suryapet","CMS Vikarabad","CMS Wanaparthy","CMS Warangal (New)","CMS Yadadri Bhongir"];
+const CATS=["DRUGS","SURGICALS"];
+const LV={G:">3 Months",L:"<3 Months",Z:"Zero Stock"};
+const $=id=>document.getElementById(id);
+const nk=s=>String(s).toLowerCase().replace(/\s+/g," ").trim();
+const hk=s=>String(s).toLowerCase().replace(/[^a-z0-9]/g,"");
+const ALIAS={ddw:["ddw","cmsname"],name:["drugname","itemname"],code:["drugcode"],type:["amlemlsurgical"],cat:["drugcat","drugcategory","category"],avg:["avgcons3years","averageconsumption3years"],lst:["lst365dayscons","last365daysconsumption"],soh:["soh","stockonhand"]};
+const col=n=>{let s="";for(n++;n>0;n=Math.floor((n-1)/26))s=String.fromCharCode(65+(n-1)%26)+s;return s};
+let files={}, dlP=null;
+function absTitle(){const d=new Date();d.setDate(d.getDate()+1);const p=n=>String(n).padStart(2,"0");
+  return "CMS wise Stock Availability Status as on "+p(d.getDate())+"-"+p(d.getMonth()+1)+"-"+d.getFullYear()}
+
+function setMsg(t,c){const m=$("msg");m.textContent=t;m.className=c||""}
+const drop=$("drop"),inp=$("file");
+drop.onclick=()=>inp.click();
+inp.onchange=()=>inp.files[0]&&run(inp.files[0]);
+drop.ondragover=e=>{e.preventDefault();drop.classList.add("on")};
+drop.ondragleave=()=>drop.classList.remove("on");
+drop.ondrop=e=>{e.preventDefault();drop.classList.remove("on");e.dataTransfer.files[0]&&run(e.dataTransfer.files[0])};
+
+async function run(f){
+  $("out").classList.add("hide");files={};
+  try{
+    setMsg("Reading "+f.name+" ...");
+    await new Promise(r=>setTimeout(r,30));
+    const wb=XLSX.read(await f.arrayBuffer(),{type:"array"});
+    let ws=null;
+    for(const n of wb.SheetNames){if(/raw/i.test(n)){ws=wb.Sheets[n];break}}
+    if(!ws){for(const n of wb.SheetNames){const r=XLSX.utils.sheet_to_json(wb.Sheets[n],{header:1,range:0});
+      if(r[0]&&r[0].some(h=>hk(h)==="ddw")){ws=wb.Sheets[n];break}}}
+    if(!ws)throw new Error("Could not find the Raw Data sheet (a sheet with a DDW column).");
+    const all=XLSX.utils.sheet_to_json(ws,{header:1,defval:""});
+    const head=all[0].map(String);
+    const keep=head.map((h,i)=>h.trim()?i:-1).filter(i=>i>=0);   // drop blank helper columns
+    const H=keep.map(i=>head[i]);
+    const ix={},miss=[];
+    for(const k in ALIAS){const j=H.findIndex(h=>ALIAS[k].includes(hk(h)));ix[k]=j;if(j<0)miss.push(k)}
+    if(miss.length)throw new Error("Missing columns in Raw Data: "+miss.join(", "));
+    const raw=all.slice(1).filter(r=>String(r[keep[ix.ddw]]).trim()!=="").map(r=>keep.map(i=>r[i]));
+    setMsg("Processing "+raw.length.toLocaleString()+" rows ...");
+    await new Promise(r=>setTimeout(r,30));
+    const res=process(raw,H,ix);
+    setMsg("Building Excel and PDF ...");
+    await new Promise(r=>setTimeout(r,30));
+    files.xlsx=await buildXlsx(res,raw,H,ix);
+    files.pdf=buildPdf(res);
+    files.base=f.name.replace(/\.[^.]+$/,"");
+    show(res);
+    setMsg("Done. "+res.final.length.toLocaleString()+" rows processed.","ok");
+  }catch(e){console.error(e);setMsg("Error: "+e.message,"er")}
+}
+
+function process(raw,H,ix){
+  const num=v=>{const n=Number(v);return isFinite(n)?n:0};
+  const groups=new Map();
+  raw.forEach((r,i)=>{const k=nk(r[ix.ddw]);if(!groups.has(k))groups.set(k,{name:String(r[ix.ddw]).trim(),rows:[]});groups.get(k).rows.push(i)});
+  const keys=[],unknown=[];
+  ORDER.forEach(n=>{if(groups.has(nk(n)))keys.push(nk(n))});
+  [...groups.keys()].filter(k=>!keys.includes(k)).sort().forEach(k=>{keys.push(k);unknown.push(groups.get(k).name)});
+  const final=[],cnt={};
+  let cats=[...CATS];
+  raw.forEach(r=>{const c=String(r[ix.cat]).trim().toUpperCase();if(c&&!cats.includes(c))cats.push(c)});
+  let sn=0;
+  for(const k of keys){
+    const g=groups.get(k);cnt[g.name]={};cats.forEach(c=>cnt[g.name][c]={G:0,L:0,Z:0});
+    for(const i of g.rows){
+      const r=raw[i],mx=Math.max(num(r[ix.avg]),num(r[ix.lst])),soh=num(r[ix.soh]);
+      const mon=mx===0?0:soh/mx*12;
+      const lv=soh===0?"Z":(mon<=3?"L":"G");
+      const cat=String(r[ix.cat]).trim().toUpperCase();
+      (cnt[g.name][cat]||(cnt[g.name][cat]={G:0,L:0,Z:0}))[lv]++;
+      final.push({sn:++sn,cms:g.name,item:r[ix.name],code:r[ix.code],type:r[ix.type],cat,mx,soh,mon,lv,rr:i+2});
+    }
+  }
+  return{final,cnt,cats,unknown,names:keys.map(k=>groups.get(k).name)};
+}
+
+async function buildXlsx(res,raw,H,ix){
+  const wb=new ExcelJS.Workbook();
+  const thin={style:"thin"},B={top:thin,left:thin,bottom:thin,right:thin};
+  const F={name:"Calibri",size:11},FB={name:"Calibri",size:11,bold:true};
+  // ---- Abstract
+  const ab=wb.addWorksheet("Abstract");
+  ab.columns=[{width:8},{width:50},{width:12},{width:14},{width:14},{width:14},{width:14}];
+  ab.addRow([absTitle()]);
+  ab.mergeCells(1,1,1,7);
+  ab.getCell(1,1).font={name:"Calibri",size:13,bold:true};
+  ab.getCell(1,1).alignment={horizontal:"center",vertical:"middle"};
+  ab.getRow(1).height=26;
+  ab.addRow(["S.No.","CMS Name","Category",">3 Months","<3 Months","Zero Stock","Grand Total"]);
+  ab.getRow(2).eachCell(c=>{c.font=FB;c.alignment={horizontal:"center",vertical:"middle",wrapText:true};c.border=B;c.fill={type:"pattern",pattern:"solid",fgColor:{argb:"FFD9E1F2"}}});
+  let r=3,sno=0;
+  const crit={G:'"=>3 Months"',L:'"=<3 Months"',Z:'"=Zero Stock"'};
+  for(const n of res.names){
+    const start=r;
+    for(const c of res.cats){
+      const k=res.cnt[n][c];
+      if(r===start){ab.getCell(r,1).value=++sno;ab.getCell(r,2).value=n}
+      ab.getCell(r,3).value=c;
+      const L=["G","L","Z"];
+      L.forEach((l,j)=>{ab.getCell(r,4+j).value={formula:`COUNTIFS(Final!$B:$B,$B$${start},Final!$F:$F,$C${r},Final!$J:$J,${crit[l]})`,result:k[l]}});
+      ab.getCell(r,7).value={formula:`SUM(D${r}:F${r})`,result:k.G+k.L+k.Z};
+      for(let j=1;j<=7;j++){const c=ab.getCell(r,j);c.font=F;c.border=B;if(j>3)c.alignment={horizontal:"right"}}
+      r++;
+    }
+    ab.mergeCells(start,1,r-1,1);
+    ab.mergeCells(start,2,r-1,2);
+    ab.getCell(start,1).alignment={horizontal:"center",vertical:"middle"};
+    ab.getCell(start,2).alignment={horizontal:"center",vertical:"middle",wrapText:true};
+  }
+  ab.views=[{state:"frozen",ySplit:2}];
+  // ---- Final
+  const fs=wb.addWorksheet("Final");
+  const rc=(k)=>col(ix[k]);
+  const hdr=["S.No.","CMS Name","Item Name","Drug Code","EML/AML and Surgical","Category","Maximum of Average Consumption and Last 365 Days Consumption","CMS-wise Stock on Hand (SOH)","No. of Months Sufficient with SOH","Stock Level"];
+  fs.columns=[8,46,44,11,14,12,26,16,16,14].map(width=>({width}));
+  fs.addRow(hdr);
+  fs.getRow(1).eachCell(c=>{c.font=FB;c.alignment={horizontal:"center",vertical:"middle",wrapText:true};c.border=B;c.fill={type:"pattern",pattern:"solid",fgColor:{argb:"FFD9E1F2"}}});
+  fs.getRow(1).height=48;
+  const ml=(l,x)=>`'Raw Data'!${l}${x}`;
+  for(const d of res.final){
+    const x=d.sn+1;
+    const row=fs.addRow([d.sn,d.cms,d.item,d.code,d.type,d.cat,
+      {formula:`MAX(${ml(rc("avg"),d.rr)},${ml(rc("lst"),d.rr)})`,result:d.mx},
+      {formula:ml(rc("soh"),d.rr),result:d.soh},
+      {formula:`IF(G${x}=0,0,H${x}/G${x}*12)`,result:d.mon},
+      {formula:`IF(H${x}=0,"Zero Stock",IF(I${x}<=3,"<3 Months",">3 Months"))`,result:LV[d.lv]}]);
+    row.getCell(9).numFmt="0.00";
+  }
+  fs.views=[{state:"frozen",ySplit:1}];
+  fs.autoFilter={from:"A1",to:"J1"};
+  // ---- Master (values only)
+  const ms=wb.addWorksheet("Master");
+  ms.columns=[46,44,11,14,12,16,16,14].map(width=>({width}));
+  const mh=ms.addRow(["CMS Name","Item Name","Drug Code","EML/AML and Surgical","Category","CMS-wise Stock on Hand (SOH)","No. of Months Sufficient with SOH","Stock Level"]);
+  mh.eachCell(c=>{c.font=FB;c.alignment={horizontal:"center",wrapText:true}});
+  for(const d of res.final){const rw=ms.addRow([d.cms,d.item,d.code,d.type,d.cat,d.soh,d.mon,LV[d.lv]]);rw.getCell(7).numFmt="0.00"}
+  ms.views=[{state:"frozen",ySplit:1}];
+  // ---- Raw Data (as uploaded, blank helper columns dropped)
+  const rs=wb.addWorksheet("Raw Data");
+  rs.addRow(H).eachCell(c=>{c.font=FB});
+  raw.forEach(x=>rs.addRow(x));
+  rs.columns.forEach(c=>c.width=16);
+  rs.views=[{state:"frozen",ySplit:1}];
+  const buf=await wb.xlsx.writeBuffer();
+  return new Blob([buf],{type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"});
+}
+
+function buildPdf(res){
+  const doc=new jspdf.jsPDF({unit:"pt",format:"a4"});
+  const body=[];let sno=0;
+  for(const n of res.names){
+    res.cats.forEach((c,i)=>{
+      const k=res.cnt[n][c],row=[c,k.G,k.L,k.Z,k.G+k.L+k.Z];
+      if(i===0){row.unshift({content:n,rowSpan:res.cats.length,styles:{halign:"center",valign:"middle"}});
+        row.unshift({content:String(++sno),rowSpan:res.cats.length,styles:{halign:"center",valign:"middle"}})}
+      body.push(row);
+    });
+  }
+  doc.setFont("helvetica","bold");doc.setFontSize(13);
+  doc.text(absTitle(),297.5,28,{align:"center"});
+  doc.autoTable({startY:40,head:[["S.No.","CMS Name","Category",">3 Months","<3 Months","Zero Stock","Grand Total"]],body,
+    theme:"grid",styles:{font:"helvetica",fontSize:9,cellPadding:3,lineColor:[0,0,0],lineWidth:.5,textColor:[0,0,0]},
+    headStyles:{fillColor:[217,225,242],textColor:[0,0,0],halign:"center",valign:"middle",fontStyle:"bold"},
+    columnStyles:{0:{cellWidth:36,halign:"center"},1:{cellWidth:150},2:{cellWidth:62},3:{halign:"right"},4:{halign:"right"},5:{halign:"right"},6:{halign:"right"}},
+    margin:{top:30,bottom:30,left:30,right:30},rowPageBreak:"avoid"});
+  return doc.output("blob");
+}
+
+function show(res){
+  const t=$("sum");t.textContent="";
+  const hr=t.insertRow();["CMS Name","Category",">3 Months","<3 Months","Zero Stock","Total"].forEach(h=>{const c=document.createElement("th");c.textContent=h;hr.appendChild(c)});
+  const tot={};
+  res.names.forEach(n=>res.cats.forEach(c=>{const k=res.cnt[n][c],r=t.insertRow();
+    [n,c,k.G,k.L,k.Z,k.G+k.L+k.Z].forEach(v=>{r.insertCell().textContent=typeof v==="number"?v.toLocaleString():v});
+    const T=tot[c]||(tot[c]={G:0,L:0,Z:0});T.G+=k.G;T.L+=k.L;T.Z+=k.Z}));
+  $("warn").textContent=res.unknown.length?"Note: these CMS names are not in the predefined order and were added at the end: "+res.unknown.join(", "):"";
+  $("out").classList.remove("hide");
+  $("bx").disabled=$("bp").disabled=false;
+}
+function offer(kind){
+  return async()=>{
+    try{
+      const dl=await dlP;
+      const x=kind==="xlsx";
+      const filename=files.base+(x?"_Final.xlsx":"_Abstract.pdf");
+      if(!dl){ // normal browser download (GitHub Pages, local file, any website)
+        const a=document.createElement("a");a.href=URL.createObjectURL(files[kind]);a.download=filename;
+        document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),10000);
+        $("dnote").textContent="";return;
+      }
+      await dl.save({filename,data:files[kind]});
+      $("dnote").textContent="";
+    }catch(e){if(e&&e.code!=="declined")$("dnote").textContent="Could not save the file ("+(e.code||e.message)+").";}
+  };
+}
+$("bx").onclick=offer("xlsx");$("bp").onclick=offer("pdf");
+dlP=new Promise(res=>{
+  const go=()=>{try{window.claude&&window.claude.use?window.claude.use("downloads").then(res,()=>res(null)):res(null)}catch(e){res(null)}};
+  setTimeout(go,0);
+});
+</script>
+</body>
+</html>
