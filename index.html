@@ -32,6 +32,10 @@ th,td{border:1px solid var(--bd);padding:5px 8px;text-align:right}th{text-align:
 <div class="card">
   <div id="drop">Click or drop the Raw Data .xlsx file here</div>
   <input type="file" id="file" accept=".xlsx,.xlsm,.xls" class="hide">
+  <div class="row" style="margin-top:14px;align-items:center">
+    <label for="dt"><b>Report date</b> (shown in the Abstract heading):</label>
+    <input type="date" id="dt" style="font:inherit;padding:6px 8px;border:1px solid var(--bd);border-radius:6px;background:var(--card);color:var(--tx)">
+  </div>
   <div id="msg"></div>
 </div>
 <div class="card hide" id="out">
@@ -58,9 +62,25 @@ const nk=s=>String(s).toLowerCase().replace(/\s+/g," ").trim();
 const hk=s=>String(s).toLowerCase().replace(/[^a-z0-9]/g,"");
 const ALIAS={ddw:["ddw","cmsname"],name:["drugname","itemname"],code:["drugcode"],type:["amlemlsurgical"],cat:["drugcat","drugcategory","category"],avg:["avgcons3years","averageconsumption3years"],lst:["lst365dayscons","last365daysconsumption"],soh:["soh","stockonhand"]};
 const col=n=>{let s="";for(n++;n>0;n=Math.floor((n-1)/26))s=String.fromCharCode(65+(n-1)%26)+s;return s};
-let files={}, dlP=null;
-function absTitle(){const d=new Date();d.setDate(d.getDate()+1);const p=n=>String(n).padStart(2,"0");
-  return "CMS wise Stock Availability Status as on "+p(d.getDate())+"-"+p(d.getMonth()+1)+"-"+d.getFullYear()}
+let files={}, dlP=null, last=null;
+function absTitle(){
+  let v=$("dt").value;
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(v)){const d=new Date();d.setDate(d.getDate()+1);v=d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0")}
+  const [y,m,d]=v.split("-");
+  return "CMS wise Stock Availability Status as on "+d+"-"+m+"-"+y}
+(function(){const d=new Date();d.setDate(d.getDate()+1);   // default = tomorrow
+  $("dt").value=d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0")})();
+async function rebuild(){
+  $("bx").disabled=$("bp").disabled=true;setMsg("Building Excel and PDF ...");
+  await new Promise(r=>setTimeout(r,30));
+  try{
+    files.xlsx=await buildXlsx(last.res,last.raw,last.H,last.ix);
+    files.pdf=buildPdf(last.res);files.base=last.base;
+    $("bx").disabled=$("bp").disabled=false;
+    setMsg("Done. "+last.res.final.length.toLocaleString()+" rows processed. Report date: "+absTitle().split(" as on ")[1],"ok");
+  }catch(e){console.error(e);setMsg("Error: "+e.message,"er")}
+}
+$("dt").onchange=()=>{if(last)rebuild()};
 
 function setMsg(t,c){const m=$("msg");m.textContent=t;m.className=c||""}
 const drop=$("drop"),inp=$("file");
@@ -92,13 +112,9 @@ async function run(f){
     setMsg("Processing "+raw.length.toLocaleString()+" rows ...");
     await new Promise(r=>setTimeout(r,30));
     const res=process(raw,H,ix);
-    setMsg("Building Excel and PDF ...");
-    await new Promise(r=>setTimeout(r,30));
-    files.xlsx=await buildXlsx(res,raw,H,ix);
-    files.pdf=buildPdf(res);
-    files.base=f.name.replace(/\.[^.]+$/,"");
+    last={res,raw,H,ix,base:f.name.replace(/\.[^.]+$/,"")};
+    await rebuild();
     show(res);
-    setMsg("Done. "+res.final.length.toLocaleString()+" rows processed.","ok");
   }catch(e){console.error(e);setMsg("Error: "+e.message,"er")}
 }
 
